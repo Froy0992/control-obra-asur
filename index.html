@@ -724,78 +724,13 @@ function seed(){
 
 /* ---------- Sincronización en tiempo real (Supabase) ---------- */
 const SUPA_JS='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/umd/supabase.min.js';
-const SQL=`-- Ejecuta esto una sola vez en Supabase → SQL Editor
-create table if not exists registros(
-  id text primary key,
-  col text not null,
-  obra_id text,
-  data jsonb,
-  deleted boolean not null default false,
-  updated_at timestamptz not null,
-  autor text,
-  recibido timestamptz not null default now()
-);
-create index if not exists registros_recibido on registros(recibido);
-create or replace function registros_tocar() returns trigger
-language plpgsql as $$ begin new.recibido = now(); return new; end $$;
-drop trigger if exists t_registros on registros;
-create trigger t_registros before insert or update on registros
-for each row execute function registros_tocar();
-alter table registros enable row level security;
-
--- Usuarios y roles. Nivel 1 Infraestructura: gerente, coordinador. Nivel 2 Supervisión: supervision, supervisor. Nivel 3 Contratista: contratista, residente
-create table if not exists perfiles(
-  email text primary key,
-  nombre text not null,
-  rol text not null check (rol in ('gerente','coordinador','supervision','supervisor','contratista','residente')),
-  obra_id text
-);
-alter table perfiles enable row level security;
-create or replace function mi_rol() returns text language sql stable security definer set search_path = public
-as $$ select rol from perfiles where email = lower(auth.jwt()->>'email') $$;
-create or replace function mi_obra() returns text language sql stable security definer set search_path = public
-as $$ select obra_id from perfiles where email = lower(auth.jwt()->>'email') $$;
-create or replace function es_admin() returns boolean language sql stable
-as $$ select coalesce(mi_rol() in ('gerente','coordinador'), false) $$;
-drop policy if exists "perfiles leer" on perfiles;
-create policy "perfiles leer" on perfiles for select to authenticated using (true);
-drop policy if exists "perfiles admin" on perfiles;
-create policy "perfiles admin" on perfiles for all to authenticated using (es_admin()) with check (es_admin());
-
--- Quién ve y modifica cada registro
-drop policy if exists "equipo" on registros;
-drop policy if exists "leer" on registros;
-drop policy if exists "crear" on registros;
-drop policy if exists "editar" on registros;
-create policy "leer" on registros for select to authenticated using (
-  es_admin()
-  or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col in ('obras','bitacora','avances','estimaciones','convenios','pendientes','minutas','documentos','conceptos','avconc','ordenes'))
-  or col = 'ajustes');
-create policy "crear" on registros for insert to authenticated with check (
-  es_admin()
-  or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra()
-      and (col = 'historial' or (col = 'bitacora' and data->>'estado' = 'cargada')))
-  or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes') or (col = 'documentos' and data->>'ordenId' is not null))));
-create policy "editar" on registros for update to authenticated
-  using (
-    es_admin()
-    or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'bitacora' and data->>'estado' = 'cargada')
-    or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes') or (col = 'documentos' and data->>'ordenId' is not null)))
-    or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'pendientes'))
-  with check (
-    es_admin()
-    or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'bitacora' and data->>'estado' = 'cargada')
-    or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes') or (col = 'documentos' and data->>'ordenId' is not null)))
-    or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'pendientes'));
-
--- Tu propio usuario como coordinador (cambia el correo y el nombre):
--- insert into perfiles values ('tu-correo@ejemplo.com','Tu nombre','coordinador',null);
-alter publication supabase_realtime add table registros;
-insert into storage.buckets(id,name,public) values('documentos','documentos',false) on conflict do nothing;
-drop policy if exists "documentos equipo" on storage.objects;
-create policy "documentos equipo" on storage.objects for all to authenticated
-  using (bucket_id='documentos') with check (bucket_id='documentos');`;
-const APP_VER='21-nov-2026 · v35';
+/* Conexión a la nube: pega aquí la URL del proyecto y la clave pública (anon) de Supabase.
+   Project Settings → API. NUNCA pongas aquí la clave service_role.
+   El código SQL de tablas y permisos está en supabase.sql (no se muestra en la app). */
+const NUBE={url:'',key:''};
+const nubeFija=()=>!!(NUBE.url&&NUBE.key);
+const cloudOn=()=>!!(S.sync.on&&S.sync.url);
+const APP_VER='28-nov-2026 · v36';
 const inClaude=/claude|anthropic|claudeusercontent/.test(location.hostname);
 /* Cierra la sesión (sin borrar datos) y vuelve a la pantalla de acceso */
 function bloquear(msg){U=null;S.config.ses='';S.config.cloudU=null;persist('config');if(Sync.cli){try{Sync.cli.auth.signOut({scope:'local'})}catch(e){}if(Sync.ch){try{Sync.cli.removeChannel(Sync.ch)}catch(e){}Sync.ch=null}Sync.set('auth')}closeModal();V.view='panel';render();if(msg)setTimeout(()=>toast(msg),300)}
@@ -810,22 +745,28 @@ const Sync={cli:null,ch:null,st:'off',perfiles:[],msg:'',busy:false,t:null,
   load(){if(window.supabase)return Promise.resolve(true);return new Promise(r=>{const s=document.createElement('script');s.src=SUPA_JS;s.onload=()=>r(!!window.supabase);s.onerror=()=>r(false);document.head.appendChild(s)})},
   async start(){const c=S.sync;if(!c.on||!c.url||!c.key)return this.set('off');if(!navigator.onLine)return this.set('sinred');
     this.set('conn');if(!await this.load())return this.set('err','No se pudo cargar el conector. Revisa tu conexión.');
-    try{if(!this.cli)this.cli=window.supabase.createClient(c.url,c.key,{auth:{persistSession:false,storageKey:'co-auth'}});
-      const{data}=await this.cli.auth.getSession();if(!data||!data.session){U=null;S.config.cloudU=null;persist('config');render();return this.set('auth')}
+    try{if(!this.cli){if(/type=recovery/.test(location.hash))this.recov=true;this.cli=window.supabase.createClient(c.url,c.key,{auth:{persistSession:false,storageKey:'co-auth'}});this.cli.auth.onAuthStateChange(ev=>{if(ev==='PASSWORD_RECOVERY')this.recov=true})}
+      const{data}=await this.cli.auth.getSession();if(this.recov&&/access_token|type=recovery/.test(location.hash))try{history.replaceState(null,'',location.pathname+location.search)}catch(e){}if(!data||!data.session){U=null;S.config.cloudU=null;persist('config');render();return this.set('auth')}
       const email=String(data.session.user.email||'').toLowerCase();const pf=await this.cli.from('perfiles').select('*');if(pf.error)throw pf.error;
       this.perfiles=pf.data||[];const me=this.perfiles.find(x=>x.email===email);if(!me){U=null;S.config.cloudU=null;persist('config');render();return this.set('err','Tu correo '+email+' no tiene un rol asignado. Pide al coordinador de infraestructura que te dé de alta en Ajustes → Usuarios.')}
-      U={id:email,email,nombre:me.nombre,rol:me.rol,obraId:me.obra_id||''};S.config.cloudU=U;persist('config');render();
+      /* Otro usuario en este dispositivo: se borra lo guardado del anterior y se baja solo lo que le toca */
+      if(S.sync.yo&&S.sync.yo!==email){COLS.forEach(c=>{S[c]=[];persist(c)});S.cola=[];persist('cola');S.sync.last=''}
+      if(S.sync.subirLocal){if(['gerente','coordinador'].includes(me.rol))COLS.forEach(c=>S[c].forEach(x=>{const ej=x.ejemplo||(byId('obras',x.obraId)||{}).ejemplo;if(!ej&&!S.cola.some(q=>q.col===c&&q.id===x.id))S.cola.push({col:c,id:x.id})}));persist('cola');S.sync.subirLocal=false}
+      S.sync.yo=email;persist('sync');
+      const meta=data.session.user.user_metadata||{};
+      U={id:email,email,nombre:me.nombre,rol:me.rol,obraId:me.obra_id||'',cambiar:!!(meta.cambiar||this.recov)};S.config.cloudU=U;persist('config');render();
       this.set('conn');await this.push();await this.pull();this.listen();if(this.st==='conn')this.set('live')}catch(e){this.set('err',e.message||String(e))}},
   async login(email,pw){S.sync.email=email;persist('sync');if(!await this.load())return'No se pudo cargar el conector.';
     try{if(!this.cli)this.cli=window.supabase.createClient(S.sync.url,S.sync.key,{auth:{persistSession:false,storageKey:'co-auth'}});const{error}=await this.cli.auth.signInWithPassword({email,password:pw});if(error)return error.message;await this.start();return''}catch(e){return e.message||String(e)}},
-  async logout(){try{if(this.ch)await this.cli.removeChannel(this.ch);if(this.cli)await this.cli.auth.signOut()}catch(e){}this.ch=null;U=null;S.config.cloudU=null;persist('config');COLS.forEach(c=>{S[c]=[];persist(c)});S.cola=[];persist('cola');S.sync.last='';persist('sync');this.set('auth');render()},
+  async logout(){try{if(S.cola.length&&this.ready())await this.push();if(this.ch)await this.cli.removeChannel(this.ch);if(this.cli)await this.cli.auth.signOut({scope:'local'})}catch(e){}this.ch=null;U=null;S.config.cloudU=null;persist('config');this.set('auth');render()},
   async vigente(){if(!this.cli||!U||!navigator.onLine)return;try{const pf=await this.cli.from('perfiles').select('*');if(pf.error)return;this.perfiles=pf.data||[];if(!this.perfiles.some(x=>x.email===U.email))bloquear('Tu acceso fue dado de baja. Pide al coordinador de infraestructura que te dé de alta de nuevo.')}catch(e){}},
   kick(){clearTimeout(this.t);this.t=setTimeout(()=>{if(this.ready())this.push()},800)},
   async push(){if(this.busy||!this.cli)return;this.busy=true;try{
     for(const it of [...S.cola]){const o=it.del?null:byId(it.col,it.id);
       if(it.col==='documentos'&&o&&o.archivo&&!o.ruta){const b=await fileGet(o.id);if(b){const path=o.id+'/'+o.archivo.normalize('NFD').replace(/[^\w.\-]+/g,'_');const{error}=await this.cli.storage.from('documentos').upload(path,b,{upsert:true,contentType:o.mime||'application/octet-stream'});if(error)throw error;o.ruta=path;persist('documentos')}}
       const src=o||it.last||null;const row={id:it.id,col:it.col,obra_id:src?(it.col==='obras'?src.id:src.obraId||null):null,data:src,deleted:!o,updated_at:o&&o.upd?o.upd:new Date().toISOString(),autor:U?U.nombre:''};
-      const{error}=await this.cli.from('registros').upsert(row);if(error)throw error;
+      const{error}=await this.cli.from('registros').upsert(row);
+      if(error){if(error.code==='42501'||/row-level security/i.test(error.message||'')){S.cola=S.cola.filter(x=>x!==it);persist('cola');updNet();toast('Un cambio no se subió porque tu puesto no tiene permiso para hacerlo.');continue}throw error}
       S.cola=S.cola.filter(x=>x!==it);persist('cola');updNet()}
   }catch(e){this.set('err',e.message||String(e))}finally{this.busy=false}},
   async pull(){if(!this.cli)return;let changed=false;for(let p=0;p<50;p++){
@@ -1006,7 +947,7 @@ async function notificar(){if(!U||typeof Notification==='undefined'||Notificatio
   for(const a of nuevos.slice(0,5)){const o={body:a.b,tag:a.k,icon:'icon.svg',badge:'icon.svg',data:{av:a.k}};try{if(reg&&reg.showNotification)await reg.showNotification(a.t,o);else new Notification(a.t,o)}catch(e){}st.notif[a.k]=1}
   nuevos.slice(5).forEach(a=>st.notif[a.k]=1);persist('config')}
 function render(){const N=navFor();if(V.view!=='buscar'&&!N.some(n=>n[0]===V.view)){V.view=N[0][0];V.id=null}
-  document.body.classList.toggle('locked',!U||!!(U.cambiar&&!(S.sync.on&&S.sync.url)));navHtml();const f=!U?VIEWS.login:(U.cambiar&&!(S.sync.on&&S.sync.url))?VIEWS.cambiaPw:(VIEWS[V.view]||VIEWS.panel);$('#view').innerHTML=f();
+  document.body.classList.toggle('locked',!U||!!U.cambiar);navHtml();const f=!U?VIEWS.login:U.cambiar?VIEWS.cambiaPw:(VIEWS[V.view]||VIEWS.panel);$('#view').innerHTML=f();
   const fm=V.view==='obras'&&V.id?(TAB_FAB[V.tab]||'newEv'):FAB[V.view];$('#fab').hidden=!U||!fm||(V.view==='obras'&&!V.id&&!isAdmin())||!canCreate(FAB_COL[fm]);bindCharts();updBell()}
 
 /* ---------- Piezas de interfaz ---------- */
@@ -1151,7 +1092,7 @@ login(){const on=S.sync.on&&S.sync.url;return `<div style="max-width:440px;margi
   ${on?`<p class="note" style="margin:0">Entra con el correo y la contraseña que te dio el coordinador de infraestructura.</p>
   <div class="banner" ${Sync.msg?'':'hidden'}><span id="syncMsg">${esc(Sync.msg)}</span></div>
   <form id="loginForm" style="display:flex;flex-direction:column;gap:10px"><div class="fld"><label for="lgMail">Correo</label><input id="lgMail" name="email" type="email" autocomplete="username" value="${esc(S.sync.email||'')}"></div><div class="fld"><label for="lgPw">Contraseña</label><input id="lgPw" name="pw" type="password" autocomplete="current-password"></div><span class="note" id="lgErr" style="color:var(--bad)"></span><button class="btn pri">Entrar</button></form>
-  <button class="link" data-act="syncOff">Usar sin conexión al servidor</button>`:`<p class="note" style="margin:0">Entra con el usuario y la contraseña que te dio Infraestructura (gerente o coordinador regional).</p>
+  <button class="link" data-act="olvide">¿Olvidaste tu contraseña? Te enviamos un correo para crear una nueva</button>${nubeFija()?'':`<button class="link" data-act="syncOff">Usar sin conexión al servidor</button>`}`:`<p class="note" style="margin:0">Entra con el usuario y la contraseña que te dio Infraestructura (gerente o coordinador regional).</p>
   <form id="locLogin" style="display:flex;flex-direction:column;gap:10px"><div class="fld"><label for="lgUser">Usuario</label><input id="lgUser" name="usuario" autocomplete="username" autocapitalize="none" spellcheck="false" value="${esc(S.config.lastUser||'')}"></div><div class="fld"><label for="lgPw2">Contraseña</label><input id="lgPw2" name="pw" type="password" autocomplete="current-password"></div><span class="note" id="lgErr" style="color:var(--bad)"></span><button class="btn pri">Entrar</button></form>
   <p class="note" style="margin:0">¿Olvidaste tu contraseña? Pide al gerente o al coordinador de infraestructura que te asigne una nueva.</p>`}
   </div></div></div>`},
@@ -1171,11 +1112,11 @@ buscar(){const q=V.q.trim().toLowerCase();const m=x=>JSON.stringify(x).toLowerCa
   ${!(ob.length+pe.length+mi.length+bi.length+dc.length)?empty('Sin resultados.'):''}`},
 
 config(){const c=S.sync;const cl=S.sync.on&&S.sync.url;const users=cl?Sync.perfiles.map(x=>({id:x.email,email:x.email,nombre:x.nombre,rol:x.rol,obraId:x.obra_id||''})):S.usuarios;
-  return `${phead('Ajustes','Tu cuenta, usuarios, sincronización y respaldos')}
+  return `${phead('Ajustes','Tu cuenta, usuarios y respaldos')}
   <div class="g2">
   <div class="card"><div class="card-h"><h2>Tu cuenta</h2><span class="note">Versión ${APP_VER}</span></div><div class="card-b"><div class="kv"><div>Nombre</div><div>${esc(U?U.nombre:'—')}</div><div>Usuario</div><div class="num">${esc(U?(U.usuario||U.email||''):'—')}</div><div>Rol</div><div>${esc(U?ROLES[U.rol]:'—')}</div><div>Contrato</div><div style="white-space:normal">${U&&U.obraId?esc(obraCorto(U.obraId)):'Todos los contratos'}</div></div>
-    ${!cl?`<div class="row" style="margin-top:12px"><button class="btn" data-act="myPw">Cambiar mi contraseña</button><button class="btn" data-act="logout">Cerrar sesión</button></div>`:`<div class="row" style="margin-top:12px"><button class="btn" data-act="logout">Cerrar sesión</button></div>`}</div></div>
-  ${isAdmin()?`<div class="card"><div class="card-h"><h2>Respaldo y datos</h2></div><div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="row"><button class="btn" data-act="export">Descargar respaldo</button><button class="btn" data-act="import">Cargar respaldo</button></div><p class="note" style="margin:0">El respaldo incluye registros y fotos. Los archivos de Documentos se guardan aparte en este dispositivo o en la nube.</p><div class="row">${S.config.ejemplos?`<button class="btn danger" data-act="clearDemo">Borrar obras de ejemplo</button>`:`<button class="btn" data-act="reseed">Cargar obras de ejemplo</button>`}</div></div></div>`:''}
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="myPw">Cambiar mi contraseña</button><button class="btn" data-act="logout">Cerrar sesión</button></div></div></div>
+  ${isAdmin()?`<div class="card"><div class="card-h"><h2>Respaldo y datos</h2></div><div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="row"><button class="btn" data-act="export">Descargar respaldo</button><button class="btn" data-act="import">Cargar respaldo</button></div><p class="note" style="margin:0">El respaldo incluye registros y fotos. Los archivos de Documentos se guardan aparte en este dispositivo o en la nube.</p><div class="row">${S.config.ejemplos?`<button class="btn danger" data-act="clearDemo">Borrar obras de ejemplo</button>`:cl?'':`<button class="btn" data-act="reseed">Cargar obras de ejemplo</button>`}</div></div></div>`:''}
   </div>
   ${isAdmin()?(()=>{const F=fmtImp();return `<div class="card"><div class="card-h"><h2>Formato de impresión</h2></div><div class="card-b"><form id="fmtForm" class="modal" style="box-shadow:none;max-width:none;border:0"><div class="mb" style="padding:0">
     <div class="fld full"><label for="fmtLogo">Logo para minutas impresas</label><div class="row"><div id="logoPv" style="min-height:48px;display:flex;align-items:center">${F.logo?`<img src="${F.logo}" alt="Logo actual" style="max-height:56px;max-width:180px;background:#fff;padding:4px;border-radius:6px">`:'<span class="note">Sin logo: se usa el ícono de la app.</span>'}</div><input id="fmtLogo" type="file" accept="image/png,image/jpeg,image/svg+xml" data-logoup="1"></div><span class="hint">Sube el archivo oficial del logo (PNG con fondo transparente se ve mejor).</span></div>
@@ -1186,19 +1127,7 @@ config(){const c=S.sync;const cl=S.sync.on&&S.sync.url;const users=cl?Sync.perfi
   ${isAdmin()?`<div class="card"><div class="card-h"><h2>Usuarios y permisos</h2><button class="btn sm" data-act="newUser">${ic('plus')}Agregar usuario</button></div><div class="card-b">
     <p class="note" style="margin-top:0;max-width:80ch">Hay tres niveles. <b>1. Infraestructura</b> (coordinador regional y gerente regional): ven todo, aprueban y son los únicos que crean usuarios, asignan contraseñas, cambian permisos y sacan informes. <b>2. Supervisión</b> (coordinador de supervisión y supervisor de obra): ven su obra, cargan avance y estimaciones, dan visto bueno a los pendientes del contratista y suben notas de bitácora. <b>3. Contratista</b> (superintendente y residente de obra): consultan su obra, marcan sus pendientes y suben notas de bitácora. Supervisión y contratista ven y descargan documentos y minutas, sin editarlos.</p>
     <div class="tbl-wrap"><table><thead><tr><th>Nombre</th><th>Rol</th><th>Contrato</th><th>${cl?'Correo':'Usuario'}</th><th></th></tr></thead><tbody>${users.map(u=>`<tr class="click" data-user="${esc(u.id)}"><td><b>${esc(u.nombre)}</b></td><td>${esc(ROLES[u.rol]||u.rol)}</td><td>${u.obraId?esc(obraCorto(u.obraId)):'Todos'}</td><td class="num">${esc(cl?u.email:(u.usuario||''))}</td><td class="r">${ic('edit','width="16" height="16"')}</td></tr>`).join('')}</tbody></table></div></div></div>`:''}
-  ${isAdmin()||!cl?`<div class="card"><div class="card-h"><h2>Sincronización en tiempo real</h2>${stPill()}</div><div class="card-b" style="display:flex;flex-direction:column;gap:12px">
-    <p style="margin:0;max-width:70ch">Conecta la app a un proyecto gratuito de Supabase para que todo tu equipo vea los mismos avances, estimaciones, pendientes y evidencias al momento. Sin señal se sigue capturando y se sube solo al regresar la conexión.</p>
-    ${inClaude?`<div class="banner"><span>Esta vista previa no puede conectarse a internet. La sincronización funciona en la versión instalada de la app.</span></div>`:''}
-    <div class="banner" ${Sync.msg?'':'hidden'} style="border-color:color-mix(in srgb,var(--bad) 40%,transparent);background:color-mix(in srgb,var(--bad) 8%,var(--surface))"><span id="syncMsg">${esc(Sync.msg)}</span></div>
-    <form id="syncForm" class="modal" style="box-shadow:none;max-width:none;border:1px solid var(--line)"><div class="mb">
-      <div class="fld full"><label for="sUrl">URL del proyecto</label><input id="sUrl" name="url" placeholder="https://xxxx.supabase.co" value="${esc(c.url)}"></div>
-      <div class="fld full"><label for="sKey">Clave pública (anon key)</label><input id="sKey" name="key" value="${esc(c.key)}" autocomplete="off"></div>
-      <div class="fld"><label for="sMail">Correo de tu cuenta</label><input id="sMail" name="email" type="email" value="${esc(c.email)}" autocomplete="username"></div>
-      <div class="fld"><label for="sPw">Contraseña</label><input id="sPw" name="pw" type="password" autocomplete="current-password"></div>
-      <div class="fld full"><span class="note" id="syncErr"></span></div>
-    </div><div class="mf">${c.on&&U&&Sync.st==='live'?`<button type="button" class="btn" data-act="logout">Cerrar sesión</button>`:''}${c.on?`<button type="button" class="btn" data-act="syncOff">Apagar sincronización</button>`:''}<button class="btn pri">${Sync.st==='live'?'Guardar':'Conectar'}</button></div></form>
-    <details><summary style="cursor:pointer;font-weight:600">Cómo preparar Supabase (una sola vez)</summary><ol style="line-height:1.7;max-width:75ch"><li>Crea una cuenta y un proyecto en supabase.com (plan gratuito).</li><li>En <b>SQL Editor</b> pega y ejecuta este código.</li><li>Quita el guion de la última línea del código, pon tu correo y nombre, y ejecútalo: así quedas como coordinador.</li><li>En <b>Authentication → Users</b> crea un usuario (correo y contraseña) por cada persona del equipo; después asígnale su rol aquí en <b>Usuarios</b>.</li><li>Copia la URL y la clave anon desde <b>Project Settings → API</b> y pégalas arriba.</li></ol><div class="row" style="margin-bottom:8px"><button class="btn sm" data-act="copySql">Copiar código SQL</button></div><div class="code" id="sqlBox">${esc(SQL)}</div></details>
-  </div></div>`:''}`}
+`}
 };
 
 function obraDetail(o){if(!o)return empty('Esta obra ya no existe.');const r=resumen(o);const tabs=isExt()?[['resumen','Resumen'],['estimaciones','Estimaciones'],['avance','Avance'],['catalogo','Catálogo'],['ordenes','Órdenes de cambio'],['pendientes','Pendientes'],['minutas','Minutas'],['bitacora','Bitácora'],['documentos','Documentos']]:[['resumen','Resumen'],['estimaciones','Estimaciones'],['avance','Avance'],['catalogo','Catálogo'],['ordenes','Órdenes de cambio'],['pendientes','Pendientes'],['minutas','Minutas'],['bitacora','Bitácora'],['evidencias','Evidencias'],['documentos','Documentos'],...(isAdmin()?[['historial','Historial']]:[])];if(!tabs.some(t=>t[0]===V.tab))V.tab='resumen';
@@ -1346,7 +1275,7 @@ const ACT={
   syncOff:()=>{S.sync.on=false;persist('sync');Sync.logout().then(()=>{Sync.set('off');U=S.config.ses&&S.usuarios.find(z=>z.id===S.config.ses)||null;render()});toast('Sincronización apagada')},
   avPerm:async()=>{try{const r=await Notification.requestPermission();if(r==='granted'){toast('Notificaciones activadas');await notificar()}else toast('No se activaron las notificaciones')}catch(e){toast('Este navegador no permite notificaciones')}showAvisos()},
   avTodo:()=>{const st=avSt();avisos().forEach(a=>{st.visto[a.k]=1;st.notif[a.k]=1});persist('config');updBell();showAvisos()},
-  logout:()=>{if(S.sync.on&&S.sync.url)Sync.logout();else{U=null;S.config.ses='';persist('config');closeModal();V.view='panel';render()}},
+  logout:()=>{if(cloudOn()){if(S.cola.length&&!navigator.onLine)confirmDo(`Tienes ${S.cola.length} cambio(s) sin subir porque no hay señal. Se subirán cuando vuelvas a entrar con tu usuario; si entra otra persona en este dispositivo, se perderán. ¿Cerrar sesión?`,()=>Sync.logout());else Sync.logout()}else{U=null;S.config.ses='';persist('config');closeModal();V.view='panel';render()}},
   myPw:()=>{if(U)U={...U,cambiar:true,_vol:1};render()},
   pwCancel:()=>{U=S.usuarios.find(z=>z.id===S.config.ses)||null;render()},
   newUser:()=>userForm(null),
@@ -1360,7 +1289,7 @@ const ACT={
   informe:()=>informeForm(),
   infHist:()=>histForm(),
   pdfMin:()=>{const b=document.querySelector('[data-act="pdfMin"]');const m=b&&byId('minutas',b.dataset.min);if(m)pdfMinuta(m)},
-  copySql:()=>{try{navigator.clipboard.writeText(SQL).then(()=>toast('Código copiado'),()=>selectSql())}catch(e){selectSql()}},
+  olvide:async()=>{const f=$('#loginForm'),er=$('#lgErr');const email=f?f.email.value.trim():'';if(!/.+@.+\..+/.test(email)){er.textContent='Escribe tu correo y vuelve a tocar el enlace.';return}if(!navigator.onLine){er.textContent='Necesitas señal para recibir el correo.';return}if(!await Sync.load()){er.textContent='No se pudo conectar.';return}if(!Sync.cli)Sync.cli=window.supabase.createClient(S.sync.url,S.sync.key,{auth:{persistSession:false,storageKey:'co-auth'}});const{error}=await Sync.cli.auth.resetPasswordForEmail(email,{redirectTo:location.origin+location.pathname});er.textContent=error?'No se pudo enviar: '+error.message:'Listo. Revisa tu correo (también la carpeta de spam) y abre el enlace en este dispositivo.'},
 };
 function selectSql(){const r=document.createRange();r.selectNodeContents($('#sqlBox'));const s=getSelection();s.removeAllRanges();s.addRange(r);toast('Código seleccionado; cópialo con Ctrl+C')}
 
@@ -1381,7 +1310,7 @@ function userForm(id){if(!isAdmin())return;const cl=S.sync.on&&S.sync.url;const 
   $('#modalRoot').innerHTML=`<div class="ov" data-close="1"><form class="modal" id="userForm" data-id="${esc(id||'')}" novalidate><div class="mh"><h2>${id?'Editar usuario':'Agregar usuario'}</h2><button type="button" class="x" data-close="1" aria-label="Cerrar">${ic('close')}</button></div><div class="mb">
     <div class="fld full"><label for="uNom">Nombre *</label><input id="uNom" name="nombre" value="${esc(u.nombre||'')}"></div>
     ${!cl?`<div class="fld"><label for="uUser">Usuario para entrar *</label><input id="uUser" name="usuario" autocapitalize="none" spellcheck="false" value="${esc(u.usuario||'')}"></div><div class="fld"><label for="uPw">${id?'Nueva contraseña (opcional)':'Contraseña temporal *'}</label><input id="uPw" name="pw" type="text" autocomplete="off" placeholder="${id?'Déjala vacía para no cambiarla':'Mínimo 8 caracteres'}"><span class="hint">La persona la cambiará al entrar por primera vez.</span></div>`:''}
-    ${cl?`<div class="fld full"><label for="uMail">Correo con el que entra *</label><input id="uMail" name="email" type="email" value="${esc(u.email||'')}" ${id?'readonly':''}><span class="hint">Primero créalo en Supabase → Authentication → Users con este mismo correo.</span></div>`:''}
+    ${cl?`<div class="fld"><label for="uMail">Correo con el que entra *</label><input id="uMail" name="email" type="email" value="${esc(u.email||'')}" ${id?'readonly':''}></div>${id?'':`<div class="fld"><label for="uPw">Contraseña temporal *</label><input id="uPw" name="pw" type="text" autocomplete="off" placeholder="Mínimo 8 caracteres"><span class="hint">La persona la cambiará al entrar por primera vez.</span></div>`}`:''}
     <div class="fld"><label for="uRolSel">Rol</label><select id="uRolSel" name="rol">${GRUPOS.map(([g,rs],i)=>`<optgroup label="${i+1}. ${g}">${rs.map(k=>`<option value="${k}" ${u.rol===k||(u.rol==='coordObra'&&k==='supervisor')?'selected':''}>${ROLES[k]}</option>`).join('')}</optgroup>`).join('')}</select></div>
     <div class="fld"><label for="uObra">Contrato asignado</label><select id="uObra" name="obraId"><option value="">Todos (solo gerente y coordinador)</option>${S.obras.map(o=>`<option value="${o.id}" ${u.obraId===o.id?'selected':''}>${esc(o.aeropuerto||'')} · ${esc(o.numero)}</option>`).join('')}</select></div>
     <div class="fld full"><span class="note" id="uErr" style="color:var(--bad)"></span></div></div>
@@ -1391,6 +1320,11 @@ function userForm(id){if(!isAdmin())return;const cl=S.sync.on&&S.sync.url;const 
 async function saveUserForm(f){if(!isAdmin())return;const cl=S.sync.on&&S.sync.url;const nombre=f.nombre.value.trim(),rol=f.rol.value,obraId=['gerente','coordinador'].includes(rol)?'':f.obraId.value;const er=$('#uErr');
   if(!nombre){er.textContent='Escribe el nombre.';return}if(!['gerente','coordinador'].includes(rol)&&!obraId){er.textContent='Asigna el contrato que verá este usuario.';return}
   if(cl){const email=(f.email.value||'').trim().toLowerCase();if(!/.+@.+\..+/.test(email)){er.textContent='Escribe un correo válido.';return}if(!Sync.cli){er.textContent='Conéctate para administrar usuarios.';return}
+    if(!f.dataset.id){const pw=f.pw.value;if(pw.length<8){er.textContent='La contraseña temporal debe tener al menos 8 caracteres.';return}
+      er.textContent='Creando acceso…';const tmp=window.supabase.createClient(S.sync.url,S.sync.key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false,storageKey:'co-alta'}});
+      const r=await tmp.auth.signUp({email,password:pw,options:{data:{cambiar:true,nombre}}});try{await tmp.auth.signOut({scope:'local'})}catch(e){}
+      if(r.error&&!/already|registered|exists/i.test(r.error.message||'')){er.textContent='No se pudo crear el acceso: '+r.error.message;return}
+      if(r.error)toast('Ese correo ya tenía acceso; se conserva su contraseña.')}
     const{error}=await Sync.cli.from('perfiles').upsert({email,nombre,rol,obra_id:obraId||null});if(error){er.textContent=error.message;return}
     Sync.perfiles=[...Sync.perfiles.filter(z=>z.email!==email),{email,nombre,rol,obra_id:obraId||null}]}
   else{const id=f.dataset.id;const usuario=f.usuario.value.trim().toLowerCase(),pw=f.pw.value;
@@ -1565,6 +1499,7 @@ document.addEventListener('submit',async ev=>{const f=ev.target;
     S.config.ses=u.id;S.config.lastUser=usuario;persist('config');U=u;V.obra='';V.view=isExt()?'bitacora':'panel';render();setTimeout(()=>{notificar();if(!U||U.cambiar)return;const st=avSt();if(avisos().some(x=>!st.visto[x.k])&&!$('#modalRoot').innerHTML)showAvisos()},1200);if(!u.cambiar)toast('Hola, '+u.nombre)}
   if(f.id==='pwForm'){ev.preventDefault();const er=$('#pwErr');const a=f.pw1.value,b=f.pw2.value;
     if(a.length<8){er.textContent='Usa al menos 8 caracteres.';return}if(a!==b){er.textContent='Las dos contraseñas no coinciden.';return}if(a===PW_TEMP){er.textContent='Elige una distinta a la temporal.';return}
+    if(cloudOn()){if(!Sync.cli||!navigator.onLine){er.textContent='Necesitas señal para cambiar tu contraseña.';return}er.textContent='Guardando…';const{error}=await Sync.cli.auth.updateUser({password:a,data:{cambiar:false}});if(error){er.textContent='No se pudo guardar: '+error.message;return}Sync.recov=false;U={...U,cambiar:false};delete U._vol;render();toast('Contraseña guardada');return}
     const me=S.usuarios.find(z=>z.id===U.id);if(!me)return;me.pw=await hashPw(a);me.cambiar=false;saveUsers();U=me;render();toast('Contraseña guardada')}
   if(f.id==='fmtForm'){ev.preventDefault();if(!isAdmin())return;const F={...fmtImp(),id:'formato',empresa:f.empresa.value.trim(),area:f.area.value.trim(),codigo:f.codigo.value.trim()};if(logoBuf)F.logo=logoBuf;put('ajustes',F);logoBuf=null;render();toast('Formato guardado')}
   if(f.id==='loginForm'){ev.preventDefault();const er=$('#lgErr');er.textContent='Entrando…';const m=await Sync.login(f.email.value.trim(),f.pw.value);if(m)er.textContent='No se pudo entrar: '+m;else if(!U)er.textContent=Sync.msg||'Tu usuario no tiene un rol asignado.';else go(isExt()?'bitacora':'panel')}
@@ -1597,6 +1532,9 @@ window.addEventListener('hashchange',()=>{const h=location.hash.slice(1);if(h&&h
     if(S.config.ejemplos&&S.obras.every(o=>o.ejemplo)){S.cola=[];persist('cola');seed()}
     if(!S.usuarios.length||S.usuarios.every(u=>viejos.includes(u.usuario))){const prev=S.usuarios;seedUsers();S.usuarios.forEach(u=>{const o=prev.find(z=>z.usuario===u.usuario);if(o&&o.pw){u.pw=o.pw;u.cambiar=o.cambiar}});saveUsers()}
     S.config.seedVer=3;persist('config')}
+  if(nubeFija()){const nueva=S.sync.url!==NUBE.url;S.sync={...S.sync,url:NUBE.url,key:NUBE.key,on:true};if(nueva){S.sync.last='';S.sync.subirLocal=true}
+    if(S.config.ejemplos){const ej=new Set(S.obras.filter(o=>o.ejemplo).map(o=>o.id));COLS.forEach(c=>{S[c]=S[c].filter(x=>!(x.ejemplo||ej.has(x.obraId)||(c==='obras'&&ej.has(x.id))));persist(c)});S.cola=S.cola.filter(q=>S[q.col]&&S[q.col].some(x=>x.id===q.id)||q.del);persist('cola');S.config.ejemplos=false;persist('config')}
+    persist('sync')}
   if(!S.usuarios.length)seedUsers();await ensureCreds();
   /* Siempre se entra con usuario y contraseña: no se recuerda la sesión al abrir la app */
   U=null;S.config.ses='';S.config.cloudU=null;persist('config');try{localStorage.removeItem('co-auth')}catch(e){}
