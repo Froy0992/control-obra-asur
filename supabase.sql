@@ -91,3 +91,5 @@ create policy "documentos equipo" on storage.objects for all to authenticated
 -- 5. Tú como coordinador regional (CAMBIA el correo y el nombre, en minúsculas el correo)
 insert into perfiles values ('tu-correo@ejemplo.com','Froylan','coordinador',null)
 on conflict (email) do update set rol = 'coordinador', obra_id = null;
+
+-- 6. Avisos con la app cerrada (push): ejecuta también supabase-avisos.sql
