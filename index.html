@@ -727,10 +727,10 @@ const SUPA_JS='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/um
 /* Conexión a la nube: pega aquí la URL del proyecto y la clave pública (anon) de Supabase.
    Project Settings → API. NUNCA pongas aquí la clave service_role.
    El código SQL de tablas y permisos está en supabase.sql (no se muestra en la app). */
-const NUBE={url:'https://pchblxvjruqqcdavieob.supabase.co',key:''};
+const NUBE={url:'https://pchblxvjruqqcdavieob.supabase.co',key:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBjaGJseHZqcnVxcWNkYXZpZW9iIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4ODcxOTgsImV4cCI6MjExMTQ2MzE5OH0.86HIo2pHR5KY964FEoT9XxJtlqhzzjEu78G32hTS7qU'};
 const nubeFija=()=>!!(NUBE.url&&NUBE.key);
 const cloudOn=()=>!!(S.sync.on&&S.sync.url);
-const APP_VER='28-nov-2026 · v36';
+const APP_VER='28-nov-2026 · v37';
 const inClaude=/claude|anthropic|claudeusercontent/.test(location.hostname);
 /* Cierra la sesión (sin borrar datos) y vuelve a la pantalla de acceso */
 function bloquear(msg){U=null;S.config.ses='';S.config.cloudU=null;persist('config');if(Sync.cli){try{Sync.cli.auth.signOut({scope:'local'})}catch(e){}if(Sync.ch){try{Sync.cli.removeChannel(Sync.ch)}catch(e){}Sync.ch=null}Sync.set('auth')}closeModal();V.view='panel';render();if(msg)setTimeout(()=>toast(msg),300)}
