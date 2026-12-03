@@ -731,11 +731,12 @@ const NUBE={url:'https://pchblxvjruqqcdavieob.supabase.co',key:'eyJhbGciOiJIUzI1
 const nubeFija=()=>!!(NUBE.url&&NUBE.key);
 const cloudOn=()=>!!(S.sync.on&&S.sync.url);
 /* Avisos con la app cerrada (push). Requiere la función 'avisos' en Supabase; si no está, no pasa nada. */
+const FN_AVISOS='hyper-function'; /* nombre con que quedó la función en Supabase */
 const Push={k:'',
   ok:()=>typeof Notification!=='undefined'&&'serviceWorker' in navigator&&'PushManager' in window,
   ios:()=>/iphone|ipad|ipod/i.test(navigator.userAgent)&&!(navigator.standalone||matchMedia('(display-mode: standalone)').matches),
   activo:()=>Push.ok()&&Notification.permission==='granted'&&!!U&&S.config.pushOk===U.email,
-  async clave(){if(this.k)return this.k;const{data,error}=await Sync.cli.functions.invoke('avisos',{body:{accion:'clave'}});if(error||!data||!data.clave)throw new Error('el servidor de avisos todavía no está listo');return this.k=data.clave},
+  async clave(){if(this.k)return this.k;const{data,error}=await Sync.cli.functions.invoke(FN_AVISOS,{body:{accion:'clave'}});if(error||!data||!data.clave)throw new Error('el servidor de avisos todavía no está listo');return this.k=data.clave},
   async registrar(silencio){if(!this.ok()||!cloudOn()||!Sync.cli||!U||Notification.permission!=='granted'||!navigator.onLine)return false;
     try{const reg=await navigator.serviceWorker.ready;const k=await this.clave();const raw=Uint8Array.from(atob(k.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.length+3)%4)),c=>c.charCodeAt(0));
       let sub=await reg.pushManager.getSubscription();
@@ -748,7 +749,7 @@ const Push={k:'',
     let r=Notification.permission;if(r==='default')try{r=await Notification.requestPermission()}catch(e){}
     if(r!=='granted'){toast(r==='denied'?'Los avisos están bloqueados: actívalos en los ajustes del navegador para esta app.':'No se activaron los avisos');render();return}
     if(await this.registrar())toast('Listo: te llegarán avisos aunque la app esté cerrada');render()},
-  enviar(col,id){if(!['pendientes','ordenes','estimaciones','bitacora'].includes(col)||!Sync.cli)return;try{Sync.cli.functions.invoke('avisos',{body:{accion:'aviso',col,id}}).catch(()=>{})}catch(e){}}
+  enviar(col,id){if(!['pendientes','ordenes','estimaciones','bitacora'].includes(col)||!Sync.cli)return;try{Sync.cli.functions.invoke(FN_AVISOS,{body:{accion:'aviso',col,id}}).catch(()=>{})}catch(e){}}
 };
 const pushBanner=()=>cloudOn()&&U&&!Push.activo()&&!S.config.pushNo&&(Push.ok()?Notification.permission==='default':Push.ios())?`<div class="banner"><span>${Push.ok()?'Activa los avisos para enterarte de pendientes y autorizaciones aunque la app esté cerrada.':'Para recibir avisos con la app cerrada, instálala: Compartir → Agregar a inicio, y ábrela desde ese ícono.'}</span>${Push.ok()?`<button class="btn sm pri" data-act="pushOn">Activar avisos</button>`:''}<button class="btn sm" data-act="pushNo">Ahora no</button></div>`:'';
 const APP_VER='28-nov-2026 · v38';
