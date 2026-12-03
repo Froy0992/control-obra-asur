@@ -752,7 +752,7 @@ const Push={k:'',
   enviar(col,id){if(!['pendientes','ordenes','estimaciones','bitacora'].includes(col)||!Sync.cli)return;try{Sync.cli.functions.invoke(FN_AVISOS,{body:{accion:'aviso',col,id}}).catch(()=>{})}catch(e){}}
 };
 const pushBanner=()=>cloudOn()&&U&&!Push.activo()&&!S.config.pushNo&&(Push.ok()?Notification.permission==='default':Push.ios())?`<div class="banner"><span>${Push.ok()?'Activa los avisos para enterarte de pendientes y autorizaciones aunque la app esté cerrada.':'Para recibir avisos con la app cerrada, instálala: Compartir → Agregar a inicio, y ábrela desde ese ícono.'}</span>${Push.ok()?`<button class="btn sm pri" data-act="pushOn">Activar avisos</button>`:''}<button class="btn sm" data-act="pushNo">Ahora no</button></div>`:'';
-const APP_VER='28-nov-2026 · v38';
+const APP_VER='3-dic-2026 · v39';
 const inClaude=/claude|anthropic|claudeusercontent/.test(location.hostname);
 /* Cierra la sesión (sin borrar datos) y vuelve a la pantalla de acceso */
 function bloquear(msg){U=null;S.config.ses='';S.config.cloudU=null;persist('config');if(Sync.cli){try{Sync.cli.auth.signOut({scope:'local'})}catch(e){}if(Sync.ch){try{Sync.cli.removeChannel(Sync.ch)}catch(e){}Sync.ch=null}Sync.set('auth')}closeModal();V.view='panel';render();if(msg)setTimeout(()=>toast(msg),300)}
@@ -775,6 +775,8 @@ const Sync={cli:null,ch:null,st:'off',perfiles:[],msg:'',busy:false,t:null,
       if(S.sync.yo&&S.sync.yo!==email){COLS.forEach(c=>{S[c]=[];persist(c)});S.cola=[];persist('cola');S.sync.last=''}
       if(S.sync.subirLocal){if(['gerente','coordinador'].includes(me.rol))COLS.forEach(c=>S[c].forEach(x=>{const ej=x.ejemplo||(byId('obras',x.obraId)||{}).ejemplo;if(!ej&&!S.cola.some(q=>q.col===c&&q.id===x.id))S.cola.push({col:c,id:x.id})}));persist('cola');S.sync.subirLocal=false}
       S.sync.yo=email;persist('sync');
+      /* Movimientos que antes no subían (supervisión y contratista): se vuelven a mandar una vez */
+      if(!S.config.histFix){if(!['gerente','coordinador'].includes(me.rol)){S.historial.forEach(h=>{if(h.usuario===me.nombre&&!S.cola.some(q=>q.col==='historial'&&q.id===h.id))S.cola.push({col:'historial',id:h.id})});persist('cola')}S.config.histFix=1;persist('config')}
       const meta=data.session.user.user_metadata||{};
       U={id:email,email,nombre:me.nombre,rol:me.rol,obraId:me.obra_id||'',cambiar:!!(meta.cambiar||this.recov)};S.config.cloudU=U;persist('config');render();
       this.set('conn');await this.push();await this.pull();this.listen();if(this.st==='conn')this.set('live');Push.registrar(true)}catch(e){this.set('err',e.message||String(e))}},
@@ -787,7 +789,9 @@ const Sync={cli:null,ch:null,st:'off',perfiles:[],msg:'',busy:false,t:null,
     for(const it of [...S.cola]){const o=it.del?null:byId(it.col,it.id);
       if(it.col==='documentos'&&o&&o.archivo&&!o.ruta){const b=await fileGet(o.id);if(b){const path=o.id+'/'+o.archivo.normalize('NFD').replace(/[^\w.\-]+/g,'_');const{error}=await this.cli.storage.from('documentos').upload(path,b,{upsert:true,contentType:o.mime||'application/octet-stream'});if(error)throw error;o.ruta=path;persist('documentos')}}
       const src=o||it.last||null;const row={id:it.id,col:it.col,obra_id:src?(it.col==='obras'?src.id:src.obraId||null):null,data:src,deleted:!o,updated_at:o&&o.upd?o.upd:new Date().toISOString(),autor:U?U.nombre:''};
-      const{error}=await this.cli.from('registros').upsert(row);
+      /* El historial solo se agrega (nunca se edita): supervisión y contratista no pueden leerlo, así que va con insert simple */
+      let{error}=it.col==='historial'?await this.cli.from('registros').insert(row):await this.cli.from('registros').upsert(row);
+      if(error&&it.col==='historial'&&error.code==='23505')error=null;
       if(error){if(error.code==='42501'||/row-level security/i.test(error.message||'')){S.cola=S.cola.filter(x=>x!==it);persist('cola');updNet();toast('Un cambio no se subió porque tu puesto no tiene permiso para hacerlo.');continue}throw error}
       if(o)Push.enviar(it.col,it.id);
       S.cola=S.cola.filter(x=>x!==it);persist('cola');updNet()}
