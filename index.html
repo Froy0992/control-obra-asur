@@ -730,7 +730,29 @@ const SUPA_JS='https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.45.4/dist/um
 const NUBE={url:'https://pchblxvjruqqcdavieob.supabase.co',key:'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6InBjaGJseHZqcnVxcWNkYXZpZW9iIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4ODcxOTgsImV4cCI6MjExMTQ2MzE5OH0.86HIo2pHR5KY964FEoT9XxJtlqhzzjEu78G32hTS7qU'};
 const nubeFija=()=>!!(NUBE.url&&NUBE.key);
 const cloudOn=()=>!!(S.sync.on&&S.sync.url);
-const APP_VER='28-nov-2026 · v37';
+/* Avisos con la app cerrada (push). Requiere la función 'avisos' en Supabase; si no está, no pasa nada. */
+const FN_AVISOS='hyper-function'; /* nombre con que quedó la función en Supabase */
+const Push={k:'',
+  ok:()=>typeof Notification!=='undefined'&&'serviceWorker' in navigator&&'PushManager' in window,
+  ios:()=>/iphone|ipad|ipod/i.test(navigator.userAgent)&&!(navigator.standalone||matchMedia('(display-mode: standalone)').matches),
+  activo:()=>Push.ok()&&Notification.permission==='granted'&&!!U&&S.config.pushOk===U.email,
+  async clave(){if(this.k)return this.k;const{data,error}=await Sync.cli.functions.invoke(FN_AVISOS,{body:{accion:'clave'}});if(error||!data||!data.clave)throw new Error('el servidor de avisos todavía no está listo');return this.k=data.clave},
+  async registrar(silencio){if(!this.ok()||!cloudOn()||!Sync.cli||!U||Notification.permission!=='granted'||!navigator.onLine)return false;
+    try{const reg=await navigator.serviceWorker.ready;const k=await this.clave();const raw=Uint8Array.from(atob(k.replace(/-/g,'+').replace(/_/g,'/')+'==='.slice((k.length+3)%4)),c=>c.charCodeAt(0));
+      let sub=await reg.pushManager.getSubscription();
+      if(sub){const ak=sub.options&&sub.options.applicationServerKey;if(ak&&new Uint8Array(ak).join()!==raw.join()){await sub.unsubscribe();sub=null}}
+      if(!sub)sub=await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:raw});
+      const{error}=await Sync.cli.rpc('registrar_push',{p_endpoint:sub.endpoint,p_sub:sub.toJSON()});if(error)throw error;
+      S.config.pushOk=U.email;persist('config');return true}
+    catch(e){if(!silencio)toast('No se pudieron activar los avisos: '+(e.message||e));return false}},
+  async activar(){if(!this.ok()){toast(this.ios()?'En iPhone primero instala la app: Compartir → Agregar a inicio, y ábrela desde ese ícono.':'Este navegador no permite avisos.');return}
+    let r=Notification.permission;if(r==='default')try{r=await Notification.requestPermission()}catch(e){}
+    if(r!=='granted'){toast(r==='denied'?'Los avisos están bloqueados: actívalos en los ajustes del navegador para esta app.':'No se activaron los avisos');render();return}
+    if(await this.registrar())toast('Listo: te llegarán avisos aunque la app esté cerrada');render()},
+  enviar(col,id){if(!['pendientes','ordenes','estimaciones','bitacora'].includes(col)||!Sync.cli)return;try{Sync.cli.functions.invoke(FN_AVISOS,{body:{accion:'aviso',col,id}}).catch(()=>{})}catch(e){}}
+};
+const pushBanner=()=>cloudOn()&&U&&!Push.activo()&&!S.config.pushNo&&(Push.ok()?Notification.permission==='default':Push.ios())?`<div class="banner"><span>${Push.ok()?'Activa los avisos para enterarte de pendientes y autorizaciones aunque la app esté cerrada.':'Para recibir avisos con la app cerrada, instálala: Compartir → Agregar a inicio, y ábrela desde ese ícono.'}</span>${Push.ok()?`<button class="btn sm pri" data-act="pushOn">Activar avisos</button>`:''}<button class="btn sm" data-act="pushNo">Ahora no</button></div>`:'';
+const APP_VER='28-nov-2026 · v38';
 const inClaude=/claude|anthropic|claudeusercontent/.test(location.hostname);
 /* Cierra la sesión (sin borrar datos) y vuelve a la pantalla de acceso */
 function bloquear(msg){U=null;S.config.ses='';S.config.cloudU=null;persist('config');if(Sync.cli){try{Sync.cli.auth.signOut({scope:'local'})}catch(e){}if(Sync.ch){try{Sync.cli.removeChannel(Sync.ch)}catch(e){}Sync.ch=null}Sync.set('auth')}closeModal();V.view='panel';render();if(msg)setTimeout(()=>toast(msg),300)}
@@ -755,7 +777,7 @@ const Sync={cli:null,ch:null,st:'off',perfiles:[],msg:'',busy:false,t:null,
       S.sync.yo=email;persist('sync');
       const meta=data.session.user.user_metadata||{};
       U={id:email,email,nombre:me.nombre,rol:me.rol,obraId:me.obra_id||'',cambiar:!!(meta.cambiar||this.recov)};S.config.cloudU=U;persist('config');render();
-      this.set('conn');await this.push();await this.pull();this.listen();if(this.st==='conn')this.set('live')}catch(e){this.set('err',e.message||String(e))}},
+      this.set('conn');await this.push();await this.pull();this.listen();if(this.st==='conn')this.set('live');Push.registrar(true)}catch(e){this.set('err',e.message||String(e))}},
   async login(email,pw){S.sync.email=email;persist('sync');if(!await this.load())return'No se pudo cargar el conector.';
     try{if(!this.cli)this.cli=window.supabase.createClient(S.sync.url,S.sync.key,{auth:{persistSession:false,storageKey:'co-auth'}});const{error}=await this.cli.auth.signInWithPassword({email,password:pw});if(error)return error.message;await this.start();return''}catch(e){return e.message||String(e)}},
   async logout(){try{if(S.cola.length&&this.ready())await this.push();if(this.ch)await this.cli.removeChannel(this.ch);if(this.cli)await this.cli.auth.signOut({scope:'local'})}catch(e){}this.ch=null;U=null;S.config.cloudU=null;persist('config');this.set('auth');render()},
@@ -767,6 +789,7 @@ const Sync={cli:null,ch:null,st:'off',perfiles:[],msg:'',busy:false,t:null,
       const src=o||it.last||null;const row={id:it.id,col:it.col,obra_id:src?(it.col==='obras'?src.id:src.obraId||null):null,data:src,deleted:!o,updated_at:o&&o.upd?o.upd:new Date().toISOString(),autor:U?U.nombre:''};
       const{error}=await this.cli.from('registros').upsert(row);
       if(error){if(error.code==='42501'||/row-level security/i.test(error.message||'')){S.cola=S.cola.filter(x=>x!==it);persist('cola');updNet();toast('Un cambio no se subió porque tu puesto no tiene permiso para hacerlo.');continue}throw error}
+      if(o)Push.enviar(it.col,it.id);
       S.cola=S.cola.filter(x=>x!==it);persist('cola');updNet()}
   }catch(e){this.set('err',e.message||String(e))}finally{this.busy=false}},
   async pull(){if(!this.cli)return;let changed=false;for(let p=0;p<50;p++){
@@ -1042,7 +1065,7 @@ panel(){
   const tram=D.estimaciones.filter(e=>['integracion','revision','autorizada'].includes(e.estado));
   const d=new Date();
   return `${phead(isAdmin()?'Panel de obras':'Panel de mi contrato',`Seguimiento de contratos al ${d.getDate()} de ${['enero','febrero','marzo','abril','mayo','junio','julio','agosto','septiembre','octubre','noviembre','diciembre'][d.getMonth()]} de ${d.getFullYear()}`,isAdmin()?`<button class="btn pri" data-act="newObra">${ic('plus')}Nueva obra</button>`:'')}
-  ${demoBanner()}
+  ${demoBanner()}${pushBanner()}
   ${apEstCard()}${ocCard()}${isAdmin()?apPenCard():''}
   ${isAdmin()&&porAprobar().length?`<div class="card"><div class="card-h"><h2>Notas de bitácora por aprobar</h2><button class="link" data-go="bitacora">Ver bitácora</button></div><div class="card-b">${bitList(porAprobar(),true)}</div></div>`:''}
   <div class="kpis">
@@ -1080,7 +1103,7 @@ pendientes(){const it=D.pendientes.filter(p=>(!V.obra||p.obraId===V.obra)&&(V.f=
 
 minutas(){const it=ofObra('minutas',V.obra);return `${phead('Minutas','Reuniones de obra y los acuerdos que generan',obraSel()+(canCreate('minutas')?`<button class="btn pri hide-m" data-act="newMin">${ic('plus')}Nueva minuta</button>`:''))}<div class="card"><div class="card-b" style="padding-top:8px">${minList(it,!V.obra)}</div></div>`},
 
-bitacora(){const it=ofObra('bitacora',V.obra).filter(b=>!V.f||(V.f==='pend'?['cargada','revision'].includes(b.estado):(b.estado||'aprobada')===V.f));return `${phead('Bitácora',isAdmin()?'El folio se asigna al aprobar la nota':'Tus notas quedan como cargadas hasta que el coordinador de infraestructura las apruebe',obraSel()+`<button class="btn pri hide-m" data-act="newBit">${ic('plus')}Nueva nota</button>`)}${chips([['','Todas'],['pend','Por aprobar'],['aprobada','Aprobadas'],['rechazada','Rechazadas']])}<div class="card"><div class="card-b" style="padding-top:8px">${bitList(it,!V.obra)}</div></div>`},
+bitacora(){const it=ofObra('bitacora',V.obra).filter(b=>!V.f||(V.f==='pend'?['cargada','revision'].includes(b.estado):(b.estado||'aprobada')===V.f));return `${isExt()?pushBanner():''}${phead('Bitácora',isAdmin()?'El folio se asigna al aprobar la nota':'Tus notas quedan como cargadas hasta que el coordinador de infraestructura las apruebe',obraSel()+`<button class="btn pri hide-m" data-act="newBit">${ic('plus')}Nueva nota</button>`)}${chips([['','Todas'],['pend','Por aprobar'],['aprobada','Aprobadas'],['rechazada','Rechazadas']])}<div class="card"><div class="card-b" style="padding-top:8px">${bitList(it,!V.obra)}</div></div>`},
 
 historial(){const it=ofObra('historial',V.obra);return `${phead('Historial de movimientos','Quién creó, modificó, aprobó o eliminó información en cada contrato',obraSel()+`<button class="btn" data-act="infHist">${ic('file')}Informe de movimientos</button>`)}<div class="card"><div class="card-b" style="padding-top:8px">${histList(it,!V.obra)}</div></div>`},
 
@@ -1115,7 +1138,8 @@ config(){const c=S.sync;const cl=S.sync.on&&S.sync.url;const users=cl?Sync.perfi
   return `${phead('Ajustes','Tu cuenta, usuarios y respaldos')}
   <div class="g2">
   <div class="card"><div class="card-h"><h2>Tu cuenta</h2><span class="note">Versión ${APP_VER}</span></div><div class="card-b"><div class="kv"><div>Nombre</div><div>${esc(U?U.nombre:'—')}</div><div>Usuario</div><div class="num">${esc(U?(U.usuario||U.email||''):'—')}</div><div>Rol</div><div>${esc(U?ROLES[U.rol]:'—')}</div><div>Contrato</div><div style="white-space:normal">${U&&U.obraId?esc(obraCorto(U.obraId)):'Todos los contratos'}</div></div>
-    <div class="row" style="margin-top:12px"><button class="btn" data-act="myPw">Cambiar mi contraseña</button><button class="btn" data-act="logout">Cerrar sesión</button></div></div></div>
+    <div class="row" style="margin-top:12px"><button class="btn" data-act="myPw">Cambiar mi contraseña</button><button class="btn" data-act="logout">Cerrar sesión</button></div>
+    ${cl?`<div class="row" style="margin-top:12px;align-items:center">${Push.activo()?`<span class="pill p-ok"><i></i>Avisos con la app cerrada: activos en este dispositivo</span>`:`<button class="btn" data-act="pushOn">${ic('bell')}Activar avisos con la app cerrada</button>`}</div>${!Push.ok()&&Push.ios()?'<p class="note" style="margin:8px 0 0">En iPhone instala la app en la pantalla de inicio (Compartir → Agregar a inicio) para recibir avisos.</p>':''}`:''}</div></div>
   ${isAdmin()?`<div class="card"><div class="card-h"><h2>Respaldo y datos</h2></div><div class="card-b" style="display:flex;flex-direction:column;gap:10px"><div class="row"><button class="btn" data-act="export">Descargar respaldo</button><button class="btn" data-act="import">Cargar respaldo</button></div><p class="note" style="margin:0">El respaldo incluye registros y fotos. Los archivos de Documentos se guardan aparte en este dispositivo o en la nube.</p><div class="row">${S.config.ejemplos?`<button class="btn danger" data-act="clearDemo">Borrar obras de ejemplo</button>`:cl?'':`<button class="btn" data-act="reseed">Cargar obras de ejemplo</button>`}</div></div></div>`:''}
   </div>
   ${isAdmin()?(()=>{const F=fmtImp();return `<div class="card"><div class="card-h"><h2>Formato de impresión</h2></div><div class="card-b"><form id="fmtForm" class="modal" style="box-shadow:none;max-width:none;border:0"><div class="mb" style="padding:0">
@@ -1273,7 +1297,9 @@ const ACT={
   clearDemo:()=>confirmDo('Se borrarán todas las obras de ejemplo y sus registros. ¿Continuar?',()=>{D.obras.filter(o=>o.ejemplo).forEach(o=>delObra(o.id));S.config.ejemplos=false;persist('config');go('panel');toast('Listo, ya puedes registrar tus obras')}),
   reseed:()=>confirmDo('Se agregarán 4 obras de ejemplo y se reemplazará lo que tengas en este dispositivo. ¿Continuar?',()=>{seed();go('panel')}),
   syncOff:()=>{S.sync.on=false;persist('sync');Sync.logout().then(()=>{Sync.set('off');U=S.config.ses&&S.usuarios.find(z=>z.id===S.config.ses)||null;render()});toast('Sincronización apagada')},
-  avPerm:async()=>{try{const r=await Notification.requestPermission();if(r==='granted'){toast('Notificaciones activadas');await notificar()}else toast('No se activaron las notificaciones')}catch(e){toast('Este navegador no permite notificaciones')}showAvisos()},
+  avPerm:async()=>{try{const r=await Notification.requestPermission();if(r==='granted'){toast('Notificaciones activadas');await notificar();Push.registrar(true)}else toast('No se activaron las notificaciones')}catch(e){toast('Este navegador no permite notificaciones')}showAvisos()},
+  pushOn:()=>Push.activar(),
+  pushNo:()=>{S.config.pushNo=1;persist('config');render()},
   avTodo:()=>{const st=avSt();avisos().forEach(a=>{st.visto[a.k]=1;st.notif[a.k]=1});persist('config');updBell();showAvisos()},
   logout:()=>{if(cloudOn()){if(S.cola.length&&!navigator.onLine)confirmDo(`Tienes ${S.cola.length} cambio(s) sin subir porque no hay señal. Se subirán cuando vuelvas a entrar con tu usuario; si entra otra persona en este dispositivo, se perderán. ¿Cerrar sesión?`,()=>Sync.logout());else Sync.logout()}else{U=null;S.config.ses='';persist('config');closeModal();V.view='panel';render()}},
   myPw:()=>{if(U)U={...U,cambiar:true,_vol:1};render()},
