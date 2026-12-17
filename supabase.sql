@@ -57,23 +57,24 @@ create policy "leer" on registros for select to authenticated using (
   es_admin()
   or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra()
       and col in ('obras','bitacora','avances','estimaciones','convenios','pendientes','minutas','documentos','conceptos','avconc','ordenes'))
+  or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and col = 'evidencias')
   or (col = 'ajustes' and mi_rol() is not null));
 create policy "crear" on registros for insert to authenticated with check (
   es_admin()
   or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra()
       and (col = 'historial' or (col = 'bitacora' and data->>'estado' = 'cargada')))
   or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra()
-      and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes') or (col = 'documentos' and data->>'ordenId' is not null))));
+      and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes','evidencias') or (col = 'documentos' and data->>'ordenId' is not null))));
 create policy "editar" on registros for update to authenticated
   using (
     es_admin()
     or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'bitacora' and data->>'estado' = 'cargada')
-    or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes') or (col = 'documentos' and data->>'ordenId' is not null)))
+    or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes','evidencias') or (col = 'documentos' and data->>'ordenId' is not null)))
     or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'pendientes'))
   with check (
     es_admin()
     or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'bitacora' and data->>'estado' = 'cargada')
-    or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes') or (col = 'documentos' and data->>'ordenId' is not null)))
+    or (mi_rol() in ('supervision','supervisor') and obra_id = mi_obra() and (col in ('avances','estimaciones','conceptos','avconc','ordenes','pendientes','evidencias') or (col = 'documentos' and data->>'ordenId' is not null)))
     or (mi_rol() in ('contratista','residente','supervision','supervisor') and obra_id = mi_obra() and col = 'pendientes'));
 
 -- 4. Tiempo real y archivos de Documentos
